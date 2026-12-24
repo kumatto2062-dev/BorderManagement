@@ -180,7 +180,8 @@ function graph(data){
  $('#chartFootnote').textContent=chartState.mode==='daily'?'色帯は表示期間の中央50％、破線は中央値（1種類を選択・4件以上で表示）。7日移動平均は当日を含む暦日7日間の記録から算出（1件から表示）。未記録は0にせず、欠測日は線をつなぎません。過去の参考値で、当日の予測・保証ではありません。':'月別平均は表示期間に含まれる記録だけで算出します。途中の月や記録数が少ない月も含むため、日付範囲と件数をご確認ください。過去の参考値で、当日の予測・保証ではありません。';
  if(!values.length){$('#chart').innerHTML='<div class="empty">この期間・ボーダーに数値の記録がありません。</div>';$('#chartDetail').textContent='期間やボーダーを変更してください。';return;}
  const W= Math.max(340,Math.round($('#chart').clientWidth||760)),H= W<500?310:350,L=W<500?52:66,R=18,T=25,B=44;
- const axis=niceAxis(Math.max(...values)*1.08),y=v=>T+(1-v/axis.top)*(H-T-B);
+ const rawMax=Math.max(...values);let capMax=rawMax;if(chartState.mode==='daily'&&values.length>=10){const q95=quantile(values,.95);if(q95>0&&rawMax>q95*1.9)capMax=q95*1.25;}
+ const axis=niceAxis(capMax*1.08),y=v=>T+(1-Math.min(v,axis.top)/axis.top)*(H-T-B);const clipped=values.filter(v=>v>axis.top).length;
  const first=Date.parse(start||points[0].date),finish=Date.parse(end||points.at(-1).date),span=Math.max(finish-first,86400000);
  const x=(r,i)=>chartState.mode==='monthly'?L+(i+.5)/points.length*(W-L-R):L+(Date.parse(r.date)-first)/span*(W-L-R);
  const tick=v=>v>=10000?`${Number((v/10000).toFixed(4))}万`:v.toLocaleString('ja-JP');
@@ -195,14 +196,14 @@ function graph(data){
  points.forEach((r,i)=>{const xx=x(r,i),v=r[k];if(typeof v!=='number'){prev=null;prevAvg=null;return;}
  if(chartState.mode==='monthly'){const group=(W-L-R)/points.length*.7,bw=group/keys.length;svg+=`<rect x="${xx-group/2+ki*bw}" y="${y(v)}" width="${Math.max(1,bw-2)}" height="${y(0)-y(v)}" rx="3" fill="${color}" opacity=".85"/>`;return;}
  if(prev&&C.addDays(prev.date,1)===r.date)svg+=`<line x1="${prev.x}" y1="${y(prev.v)}" x2="${xx}" y2="${y(v)}" stroke="${color}" stroke-width="1.5" opacity=".4"/>`;
- svg+=`<circle cx="${xx}" cy="${y(v)}" r="${points.length>100?2:3}" fill="${color}" opacity=".65"/>`;
+ svg+=`<circle cx="${xx}" cy="${y(v)}" r="${points.length>100?2:3}" fill="${color}" opacity=".65"/>`;if(v>axis.top)svg+=`<path d="M ${xx-6} ${T+10} L ${xx+6} ${T+10} L ${xx} ${T+1} Z" fill="${color}"><title>${esc(r.label)} ＋${k.slice(1)}：${fmt(v)} pt（軸の上限を超えています）</title></path>`;
  const avg=rollingValue(shown,r.date,k).value;
  if(prevAvg&&C.addDays(prevAvg.date,1)===r.date)svg+=`<line x1="${prevAvg.x}" y1="${y(prevAvg.v)}" x2="${xx}" y2="${y(avg)}" stroke="${color}" stroke-width="3.5" stroke-linecap="round"/>`;
  prev={date:r.date,x:xx,v};prevAvg={date:r.date,x:xx,v:avg};
  });
  }
  svg+=`<line id="chartCursor" x1="0" x2="0" y1="${T}" y2="${H-B}" stroke="#304c42" stroke-dasharray="3 4" visibility="hidden"/></svg>`;
- $('#chart').innerHTML=svg;const el=$('#chart svg');
+ if(clipped)$('#chartFootnote').textContent+=` 突出した${clipped}件は軸の上限で切り、▲で示しています（タップで実数値を確認できます）。`;$('#chart').innerHTML=svg;const el=$('#chart svg');
  function inspect(i){i=Math.min(points.length-1,Math.max(0,i));chartState.index=i;const r=points[i],xx=x(r,i);const cursor=$('#chartCursor');cursor.setAttribute('x1',xx);cursor.setAttribute('x2',xx);cursor.setAttribute('visibility','visible');$('#chartDetail').innerHTML=`<strong>${esc(r.label)}${chartState.mode==='daily'?`（${days[C.weekday(r.date)]}）`:''}</strong>`+keys.map(k=>`<span style="color:${chartColors[k]}">＋${k.slice(1)}：<b>${fmt(r[k])}</b> pt <small>${chartState.mode==='monthly'?`（${r.counts[k]}件）`:`／ 7日平均 ${fmt(rollingValue(shown,r.date,k).value)}`}</small></span>`).join('');}
  function pointer(e){const rect=el.getBoundingClientRect(),xx=(e.clientX-rect.left)/rect.width*W;let best=0;points.forEach((r,i)=>{if(Math.abs(x(r,i)-xx)<Math.abs(x(points[best],best)-xx))best=i;});inspect(best);}
  el.addEventListener('pointermove',e=>{if(e.pointerType==='mouse')pointer(e)});el.addEventListener('click',pointer);el.addEventListener('keydown',e=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){e.preventDefault();inspect(e.key==='Home'?0:e.key==='End'?points.length-1:chartState.index+(e.key==='ArrowRight'?1:-1));}});inspect(points.length-1);
