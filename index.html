@@ -151,6 +151,10 @@ function niceAxis(max){const raw=Math.max(max,1)/5,pow=10**Math.floor(Math.log10
 function quantile(values,q){if(!values.length)return null;const a=[...values].sort((a,b)=>a-b),p=(a.length-1)*q,i=Math.floor(p);return a[i]+(a[Math.min(i+1,a.length-1)]-a[i])*(p-i);}
 function chartAverage(data,k){const a=data.map(r=>r[k]).filter(v=>typeof v==='number');return {n:a.length,value:a.length?a.reduce((x,y)=>x+y,0)/a.length:null};}
 function rollingValue(data,date,k){return chartAverage(data.filter(r=>r.date>=C.addDays(date,-6)&&r.date<=date),k);}
+
+function medianOf(v){if(!v.length)return null;const a=[...v].sort((x,y)=>x-y),m=a.length;return m%2?a[(m-1)/2]:(a[m/2-1]+a[m/2])/2;}
+function forecastFor(rank,k,targetDate){const hist=rows.filter(r=>r.rank===rank&&r.date<targetDate&&typeof r[k]==='number').sort((a,b)=>a.date<b.date?-1:1);if(hist.length<3)return null;const vals=hist.map(r=>r[k]);const wd=C.weekday(targetDate);const same=hist.filter(r=>C.weekday(r.date)===wd).slice(-8).map(r=>r[k]);const conv=(medianOf(vals.slice(-14))+(same.length>=3?medianOf(same):medianOf(vals.slice(-28))))/2;let pred=hist.length>=31?(medianOf(vals.slice(-5))*2+conv)/3:conv;if(rank==='S2'&&k==='p6'&&hist.length>=31){const ratios=[];for(let i=hist.length-1;i>=0&&ratios.length<8;i--){if(C.weekday(hist[i].date)!==wd)continue;const prior=hist.slice(0,i).slice(-7).map(r=>r[k]);if(prior.length>=3)ratios.push(hist[i][k]/medianOf(prior));}if(ratios.length>=3)pred=(pred+medianOf(vals.slice(-7))*medianOf(ratios))/2;}return pred;}
+function forecastBand(rank,k,targetDate){const pred=forecastFor(rank,k,targetDate);if(pred===null)return null;const hist=rows.filter(r=>r.rank===rank&&r.date<targetDate&&typeof r[k]==='number').sort((a,b)=>a.date<b.date?-1:1);const errs=[];for(const r of hist.slice(-40)){const p=forecastFor(rank,k,r.date);if(p!==null)errs.push(r[k]-p);}const recent=errs.slice(-28);if(recent.length<7)return{pred,low:null,high:null,maeRate:null};const sorted=[...recent].sort((a,b)=>a-b);const q=p=>sorted[Math.min(sorted.length-1,Math.floor(sorted.length*p))];const mae=recent.reduce((a,e)=>a+Math.abs(e),0)/recent.length;return{pred,low:pred+Math.min(0,q(.2)),high:pred+Math.max(0,q(.8)),mae,maeRate:pred?mae/pred*100:null};}
 function graph(data){
  const keys=chartState.series==='all'?['p2','p4','p6']:[chartState.series];
  const numeric=data.filter(r=>['p2','p4','p6'].some(k=>typeof r[k]==='number'));
@@ -171,13 +175,13 @@ function graph(data){
  const values=points.flatMap(r=>keys.map(k=>r[k])).filter(v=>typeof v==='number');
  $('#chartStats').innerHTML=keys.map(k=>{
  const vs=shown.map(r=>r[k]).filter(v=>typeof v==='number'),latest=shown.filter(r=>typeof r[k]==='number').at(-1),anchor=shown.filter(r=>typeof r[k]==='number').at(-1)?.date;
- const cur=anchor?chartAverage(shown.filter(r=>r.date>=C.addDays(anchor,-6)),k):{value:null,n:0};
- const prev=anchor?chartAverage(shown.filter(r=>r.date>=C.addDays(anchor,-13)&&r.date<=C.addDays(anchor,-7)),k):{value:null,n:0};
- const pct=prev.value>0&&cur.value!==null?(cur.value-prev.value)/prev.value*100:null;
- return `<article class="trend-stat" style="--trend-color:${chartColors[k]}"><strong>＋${k.slice(1)} ボーダー</strong><div class="trend-value">${fmt(cur.value)} <small>pt</small></div><p>最新記録までの7日平均（${cur.n}件）</p><div class="trend-change">${pct===null?'前の7日間との比較データなし':`${pct>0?'↑':pct<0?'↓':'→'} ${pct>0?'+':''}${pct.toFixed(1)}％ ／ 前の7日間比（${prev.n}件）`}</div><p>期間中央値 <b>${fmt(quantile(vs,.5))}</b> pt${vs.length>=4?`<br>中央50％の水準 <b>${fmt(quantile(vs,.25))} ～ ${fmt(quantile(vs,.75))}</b> pt`:""}<br>最新 ${fmt(latest?.[k])} pt${latest?`（${latest.date.slice(5)}）`:''}</p></article>`;
+ const nextDate=anchor?C.addDays(anchor,1):null;const fc=nextDate?forecastBand($('#rank').value,k,nextDate):null;const cur={value:fc?fc.pred:null,n:0};
+ const prev={value:null,n:0};
+ const pct=null;
+ return `<article class="trend-stat" style="--trend-color:${chartColors[k]}"><strong>＋${k.slice(1)} ボーダー</strong><div class="trend-value">${fmt(cur.value)} <small>pt</small></div><p>${nextDate?nextDate.slice(5).replace('-','/'):''} の目安（Monthlymanagementと同じ予測式）</p><div class="trend-change">${fc&&fc.high?`余裕を見た目標 ${fmt(fc.high)} pt ／ 平均誤差 約${fc.maeRate?fc.maeRate.toFixed(0):'—'}％`:'予測に必要な記録が不足しています'}</div><p>期間中央値 <b>${fmt(quantile(vs,.5))}</b> pt${vs.length>=4?`<br>中央50％の水準 <b>${fmt(quantile(vs,.25))} ～ ${fmt(quantile(vs,.75))}</b> pt`:""}<br>最新 ${fmt(latest?.[k])} pt${latest?`（${latest.date.slice(5)}）`:''}</p></article>`;
  }).join('');
- $('#chartLegend').innerHTML=keys.map(k=>`<span style="color:${chartColors[k]}">● ＋${k.slice(1)}</span>`).join('')+(chartState.mode==='daily'?'<span>細線：日々の値　太線：7日移動平均</span>':'<span>棒：月ごとの平均</span>');
- $('#chartFootnote').textContent=chartState.mode==='daily'?'色帯は表示期間の中央50％、破線は中央値（1種類を選択・4件以上で表示）。7日移動平均は当日を含む暦日7日間の記録から算出（1件から表示）。未記録は0にせず、欠測日は線をつなぎません。過去の参考値で、当日の予測・保証ではありません。':'月別平均は表示期間に含まれる記録だけで算出します。途中の月や記録数が少ない月も含むため、日付範囲と件数をご確認ください。過去の参考値で、当日の予測・保証ではありません。';
+ $('#chartLegend').innerHTML=keys.map(k=>`<span style="color:${chartColors[k]}">● ＋${k.slice(1)}</span>`).join('')+(chartState.mode==='daily'?'<span>細線：日々の値　太線：その日の予測（前日までの履歴から）</span>':'<span>棒：月ごとの平均</span>');
+ $('#chartFootnote').textContent=chartState.mode==='daily'?'色帯は表示期間の中央50％、破線は中央値（1種類を選択・4件以上で表示）。太線はMonthlymanagementと同じ式で、前日までの履歴からその日を予測した値です（直近5件中央値と、直近14件・同曜日8件中央値の平均を2:1で合成。S2の＋6は曜日補正あり）。未記録は0にせず、欠測日は線をつなぎません。過去の参考値で、当日の予測・保証ではありません。':'月別平均は表示期間に含まれる記録だけで算出します。途中の月や記録数が少ない月も含むため、日付範囲と件数をご確認ください。過去の参考値で、当日の予測・保証ではありません。';
  if(!values.length){$('#chart').innerHTML='<div class="empty">この期間・ボーダーに数値の記録がありません。</div>';$('#chartDetail').textContent='期間やボーダーを変更してください。';return;}
  const W= Math.max(340,Math.round($('#chart').clientWidth||760)),H= W<500?310:350,L=W<500?52:66,R=18,T=25,B=44;
  const rawMax=Math.max(...values);let capMax=rawMax;if(chartState.mode==='daily'&&values.length>=10){const q95=quantile(values,.95);if(q95>0&&rawMax>q95*1.9)capMax=q95*1.25;}
@@ -185,7 +189,7 @@ function graph(data){
  const first=Date.parse(start||points[0].date),finish=Date.parse(end||points.at(-1).date),span=Math.max(finish-first,86400000);
  const x=(r,i)=>chartState.mode==='monthly'?L+(i+.5)/points.length*(W-L-R):L+(Date.parse(r.date)-first)/span*(W-L-R);
  const tick=v=>v>=10000?`${Number((v/10000).toFixed(4))}万`:v.toLocaleString('ja-JP');
- let svg=`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${chartState.mode==='daily'?'日別ボーダーと7日移動平均':'月別平均ボーダー'}。左右キーまたはタップで数値を確認。" tabindex="0"><text x="${L}" y="15" font-size="11" fill="#52695e">ポイント（pt）</text>`;
+ let svg=`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${chartState.mode==='daily'?'日別ボーダーと予測':'月別平均ボーダー'}。左右キーまたはタップで数値を確認。" tabindex="0"><text x="${L}" y="15" font-size="11" fill="#52695e">ポイント（pt）</text>`;
  const single=keys.length===1,vs=shown.map(r=>r[keys[0]]).filter(v=>typeof v==='number');
  if(single&&vs.length>=4&&chartState.mode==='daily'){const q1=quantile(vs,.25),q3=quantile(vs,.75),med=quantile(vs,.5);svg+=`<rect x="${L}" y="${y(q3)}" width="${W-L-R}" height="${Math.max(1,y(q1)-y(q3))}" fill="${chartColors[keys[0]]}" opacity=".10"/><line x1="${L}" x2="${W-R}" y1="${y(med)}" y2="${y(med)}" stroke="${chartColors[keys[0]]}" stroke-dasharray="6 5" opacity=".7"/>`;}
  for(let v=0;v<=axis.top+axis.step*.01;v+=axis.step){const yy=y(v);svg+=`<line x1="${L}" x2="${W-R}" y1="${yy}" y2="${yy}" stroke="#dce5df"/><text x="${L-8}" y="${yy+4}" text-anchor="end" fill="#435e50" font-size="12">${tick(v)}</text>`;}
@@ -197,14 +201,14 @@ function graph(data){
  if(chartState.mode==='monthly'){const group=(W-L-R)/points.length*.7,bw=group/keys.length;svg+=`<rect x="${xx-group/2+ki*bw}" y="${y(v)}" width="${Math.max(1,bw-2)}" height="${y(0)-y(v)}" rx="3" fill="${color}" opacity=".85"/>`;return;}
  if(prev&&C.addDays(prev.date,1)===r.date)svg+=`<line x1="${prev.x}" y1="${y(prev.v)}" x2="${xx}" y2="${y(v)}" stroke="${color}" stroke-width="1.5" opacity=".4"/>`;
  svg+=`<circle cx="${xx}" cy="${y(v)}" r="${points.length>100?2:3}" fill="${color}" opacity=".65"/>`;if(v>axis.top)svg+=`<path d="M ${xx-6} ${T+10} L ${xx+6} ${T+10} L ${xx} ${T+1} Z" fill="${color}"><title>${esc(r.label)} ＋${k.slice(1)}：${fmt(v)} pt（軸の上限を超えています）</title></path>`;
- const avg=rollingValue(shown,r.date,k).value;
- if(prevAvg&&C.addDays(prevAvg.date,1)===r.date)svg+=`<line x1="${prevAvg.x}" y1="${y(prevAvg.v)}" x2="${xx}" y2="${y(avg)}" stroke="${color}" stroke-width="3.5" stroke-linecap="round"/>`;
- prev={date:r.date,x:xx,v};prevAvg={date:r.date,x:xx,v:avg};
+ const avg=forecastFor($('#rank').value,k,r.date);
+ if(avg!==null&&prevAvg&&C.addDays(prevAvg.date,1)===r.date)svg+=`<line x1="${prevAvg.x}" y1="${y(prevAvg.v)}" x2="${xx}" y2="${y(avg)}" stroke="${color}" stroke-width="3.5" stroke-linecap="round"/>`;
+ prev={date:r.date,x:xx,v};prevAvg=avg!==null?{date:r.date,x:xx,v:avg}:null;
  });
  }
  svg+=`<line id="chartCursor" x1="0" x2="0" y1="${T}" y2="${H-B}" stroke="#304c42" stroke-dasharray="3 4" visibility="hidden"/></svg>`;
  if(clipped)$('#chartFootnote').textContent+=` 突出した${clipped}件は軸の上限で切り、▲で示しています（タップで実数値を確認できます）。`;$('#chart').innerHTML=svg;const el=$('#chart svg');
- function inspect(i){i=Math.min(points.length-1,Math.max(0,i));chartState.index=i;const r=points[i],xx=x(r,i);const cursor=$('#chartCursor');cursor.setAttribute('x1',xx);cursor.setAttribute('x2',xx);cursor.setAttribute('visibility','visible');$('#chartDetail').innerHTML=`<strong>${esc(r.label)}${chartState.mode==='daily'?`（${days[C.weekday(r.date)]}）`:''}</strong>`+keys.map(k=>`<span style="color:${chartColors[k]}">＋${k.slice(1)}：<b>${fmt(r[k])}</b> pt <small>${chartState.mode==='monthly'?`（${r.counts[k]}件）`:`／ 7日平均 ${fmt(rollingValue(shown,r.date,k).value)}`}</small></span>`).join('');}
+ function inspect(i){i=Math.min(points.length-1,Math.max(0,i));chartState.index=i;const r=points[i],xx=x(r,i);const cursor=$('#chartCursor');cursor.setAttribute('x1',xx);cursor.setAttribute('x2',xx);cursor.setAttribute('visibility','visible');$('#chartDetail').innerHTML=`<strong>${esc(r.label)}${chartState.mode==='daily'?`（${days[C.weekday(r.date)]}）`:''}</strong>`+keys.map(k=>`<span style="color:${chartColors[k]}">＋${k.slice(1)}：<b>${fmt(r[k])}</b> pt <small>${chartState.mode==='monthly'?`（${r.counts[k]}件）`:`／ その日の予測 ${fmt(forecastFor($('#rank').value,k,r.date))}`}</small></span>`).join('');}
  function pointer(e){const rect=el.getBoundingClientRect(),xx=(e.clientX-rect.left)/rect.width*W;let best=0;points.forEach((r,i)=>{if(Math.abs(x(r,i)-xx)<Math.abs(x(points[best],best)-xx))best=i;});inspect(best);}
  el.addEventListener('pointermove',e=>{if(e.pointerType==='mouse')pointer(e)});el.addEventListener('click',pointer);el.addEventListener('keydown',e=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){e.preventDefault();inspect(e.key==='Home'?0:e.key==='End'?points.length-1:chartState.index+(e.key==='ArrowRight'?1:-1));}});inspect(points.length-1);
 }
